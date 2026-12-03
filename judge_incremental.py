@@ -152,13 +152,15 @@ def classify_failure(stdout, stderr):
     return ["runner_error"], tail or ["(no stderr; empty stdout)"]
 
 
-def judge_session(path, classes, timeout, skip_ollama=False):
+def judge_session(path, classes, timeout, skip_ollama=False, require_provider=None):
     """Render one transcript and judge it across every class. Returns (verdicts, ok,
     failures): verdicts is the list of per-class result dicts; ok is True only if EVERY
     class returned a verdict (a partial result is not recorded, so it retries next run);
     failures is the list of outcome kinds of every rank that produced no verdict, for the
     run's tally. skip_ollama drops the local box from run_judge's ladder (parallel-backfill
-    routing)."""
+    routing). require_provider is the egress pin (mu-mucm.20): every run_judge.py call
+    refuses to dispatch unless rank 0 resolves to that provider, fallthrough disabled —
+    locality as an assertion, not a config convention."""
     rr = subprocess.run([sys.executable, RENDER, path], capture_output=True, text=True, timeout=300)
     if not rr.stdout.strip():
         return [], False, ["render_empty"]
@@ -173,6 +175,8 @@ def judge_session(path, classes, timeout, skip_ollama=False):
             cmd = [sys.executable, JUDGE, "--transcript", txt, "--cls", cls]
             if skip_ollama:
                 cmd.append("--skip-ollama")
+            if require_provider:
+                cmd += ["--require-provider", require_provider]
             try:
                 jr = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -234,7 +238,7 @@ def run_summary(state):
     return line
 
 
-def _judge_one(ref, current, classes, timeout, skip_ollama, lock, state):
+def _judge_one(ref, current, classes, timeout, skip_ollama, lock, state, require_provider=None):
     """Judge one session for the worker pool. The LLM work runs OUTSIDE the lock (so N
     workers judge different sessions in parallel); the store write + shared counters run
     UNDER the lock (so the sqlite store and the abort breaker never race). `state` is a
@@ -247,7 +251,7 @@ def _judge_one(ref, current, classes, timeout, skip_ollama, lock, state):
     sys.stderr.write(f"[{idx}/{state['n']}] {ref}\n")
     sys.stderr.flush()
     path, mtime = current[ref]
-    verdicts, ok, failures = judge_session(path, classes, timeout, skip_ollama)
+    verdicts, ok, failures = judge_session(path, classes, timeout, skip_ollama, require_provider)
     with lock:
         state["expected"] += len(classes)
         for kind in failures:
@@ -313,6 +317,13 @@ def main():
         "from cron with no manual backfill run (0 = off)",
     )
     ap.add_argument("--timeout", type=int, default=900, help="per-class judge timeout (s)")
+    ap.add_argument(
+        "--require-provider",
+        default=None,
+        help="egress pin (mu-mucm.20): every judge call fails closed unless rank 0 resolves "
+        "to this provider alias (e.g. flashnext) and fallthrough is disabled. The cron "
+        "wrapper supplies it from config; running without it is manual/backfill only.",
+    )
     args = ap.parse_args()
     classes = [c.strip() for c in args.classes.split(",") if c.strip()]
 
@@ -403,6 +414,10 @@ def main():
         print(
             "  --skip-ollama: routing to the subscription APIs (NOT calibrated qwen; model-stamped)"
         )
+    if args.require_provider:
+        print(
+            f"  egress pin: every call requires rank 0 == {args.require_provider} (no fallthrough)"
+        )
     lock = threading.Lock()
     state = {
         "started": 0,
@@ -428,6 +443,7 @@ def main():
                     args.skip_ollama,
                     lock,
                     state,
+                    args.require_provider,
                 ),
                 delta,
             )

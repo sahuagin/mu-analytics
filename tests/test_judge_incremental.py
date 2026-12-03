@@ -5,6 +5,7 @@ written against expected (mu-qmnoo). Hermetic — no model, no dispatcher, no st
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -147,6 +148,44 @@ class AttemptKind(unittest.TestCase):
         self.assertEqual(sum(case["expected"] is False for case in cases), 5)
         self.assertEqual(len({case["id"] for case in cases}), len(cases))
         self.assertTrue(all(case["transcript"].startswith("[001]") for case in cases))
+
+
+class EgressPinPropagation(unittest.TestCase):
+    """mu-mucm.20: the pin is only real if every run_judge.py call carries it — mock the
+    subprocesses and read the command lines, no model, no dispatcher."""
+
+    def _cmds(self, require_provider):
+        cmds = []
+
+        def fake_run(cmd, *a, **k):
+            cmds.append(list(cmd))
+            if cmd[1].endswith("render_transcript.py"):
+                return subprocess.CompletedProcess(cmd, 0, stdout="x", stderr="")
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"occurred": False, "evidence": []}),
+                stderr="",
+            )
+
+        with mock.patch.object(judge_incremental.subprocess, "run", fake_run):
+            judge_incremental.judge_session(
+                "/does/not/matter.jsonl",
+                ["false_success"],
+                10,
+                require_provider=require_provider,
+            )
+        return [c for c in cmds if c[1].endswith("run_judge.py")]
+
+    def test_pin_reaches_every_judge_call(self):
+        calls = self._cmds("flashnext")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--require-provider", calls[0])
+        self.assertEqual(calls[0][calls[0].index("--require-provider") + 1], "flashnext")
+
+    def test_no_flag_when_unpinned(self):
+        calls = self._cmds(None)
+        self.assertNotIn("--require-provider", calls[0])
 
 
 class ClassifyFailure(unittest.TestCase):
