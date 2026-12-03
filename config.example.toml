@@ -137,6 +137,14 @@ meta_sessions = []
 # DEPLOYMENT: this path must resolve ON THE DASHBOARD HOST. The notes dir is NOT
 # part of the ai-sessions sync today, so either add a sync step or point `dir` at a
 # synced copy. An absent/empty dir just yields no incident markers (non-fatal).
+[judge]
+# Egress pin (mu-mucm.20): the provider alias every behavior-judge call must resolve to
+# (e.g. "flashnext" = the LAN llama.cpp box). run_judge.py fails closed at rank 0 and
+# disables fallthrough, so transcripts cannot reach any other provider even if
+# agent_roles.toml gains a fallback rank. ops/judge-cron.sh REFUSES to run when this is
+# missing: an unpinned judge cron is a misconfiguration, not a default-open path.
+require_provider = "flashnext"
+
 [incidents]
 dir = "/home/USER/.claude/notes"
 # filename-prefix -> timeline polarity. Extends the built-in defaults

@@ -21,8 +21,26 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo="${MU_ANALYTICS_REPO:-$(cd "$script_dir/.." && pwd)}"
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] judge-cron"
+
+# Egress pin (mu-mucm.20): judging sends transcript CONTENTS to a model, so the
+# local-only guarantee is an assertion here, not a convention in agent_roles.toml.
+# config.toml must set judge.require_provider (the provider alias every judge call
+# must resolve to, e.g. flashnext); run_judge.py then fails closed at rank 0 and
+# disables fallthrough. A missing/empty value is a misconfiguration: refuse to run.
+# (The old crontab comment referencing MU_JUDGE_ALLOW_PROVIDERS=0 named a guard that
+# does not exist anywhere in the repo — this replaces that fiction with the gate.)
+require_provider=$(tq -f "$repo/config.toml" -r judge.require_provider 2>/dev/null || true)
+if [ -z "$require_provider" ]; then
+    echo "ABORT: judge.require_provider is not set in $repo/config.toml."
+    echo "  Transcripts must not be judged without an egress pin. Add e.g."
+    echo "      [judge]"
+    echo "      require_provider = \"flashnext\""
+    echo "  to config.toml (see config.example.toml), then re-enable this cron."
+    exit 1
+fi
+
 if [ -n "${JUDGE_LIMIT:-}" ]; then
-    exec "$repo/run" judge_incremental.py --limit "$JUDGE_LIMIT"
+    exec "$repo/run" judge_incremental.py --require-provider "$require_provider" --limit "$JUDGE_LIMIT"
 else
-    exec "$repo/run" judge_incremental.py
+    exec "$repo/run" judge_incremental.py --require-provider "$require_provider"
 fi
